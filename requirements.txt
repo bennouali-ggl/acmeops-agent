@@ -1,0 +1,8 @@
+# Core runtime dependencies (mirrors pyproject.toml)
+google-adk>=1.0.0
+pydantic>=2.7.0
+python-dotenv>=1.0.1
+sqlalchemy[asyncio]>=2.0.0
+aiosqlite>=0.20.0
+opentelemetry-api>=1.27.0
+opentelemetry-sdk>=1.27.0

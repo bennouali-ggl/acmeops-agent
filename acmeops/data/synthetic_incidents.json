@@ -1,0 +1,232 @@
+{
+  "company": "AcmeShop (Synthetic Demo Environment)",
+  "services": [
+    "checkout-api",
+    "inventory-worker",
+    "search-gateway"
+  ],
+  "active_incidents": [
+    {
+      "incident_id": "INC-101",
+      "title": "Elevated 503 errors on checkout-api after v2.14.0 rollout",
+      "service": "checkout-api",
+      "severity": "SEV-1",
+      "started_at": "2026-03-10T14:02:00Z",
+      "status": "investigating",
+      "summary": "Checkout requests failing at 18.4% error rate starting 6 minutes after release v2.14.0."
+    },
+    {
+      "incident_id": "INC-102",
+      "title": "Inventory sync queue backlog spiking on inventory-worker",
+      "service": "inventory-worker",
+      "severity": "SEV-2",
+      "started_at": "2026-03-10T14:15:00Z",
+      "status": "investigating",
+      "summary": "Warehouse stock updates delayed by 22 minutes due to dead-letter retries."
+    },
+    {
+      "incident_id": "INC-103",
+      "title": "High p99 latency on search-gateway during flash sale",
+      "service": "search-gateway",
+      "severity": "SEV-2",
+      "started_at": "2026-03-10T14:20:00Z",
+      "status": "monitoring",
+      "summary": "Cache miss storm following catalog re-index pushed p99 latency above 1,800ms."
+    }
+  ],
+  "logs": {
+    "checkout-api": [
+      {
+        "timestamp": "2026-03-10T13:56:10Z",
+        "severity": "INFO",
+        "pod": "checkout-api-7d9b-1",
+        "message": "Deployment v2.14.0 rolled out: enabled sync_loyalty_ledger_lookup feature flag."
+      },
+      {
+        "timestamp": "2026-03-10T14:02:11Z",
+        "severity": "WARN",
+        "pod": "checkout-api-7d9b-2",
+        "message": "Postgres connection pool utilization crossed 90% (45/50 active connections)."
+      },
+      {
+        "timestamp": "2026-03-10T14:02:45Z",
+        "severity": "ERROR",
+        "pod": "checkout-api-7d9b-1",
+        "message": "TimeoutError: failed to acquire DB connection from pool 'orders_primary' within 3000ms (active=50, waiting=118)."
+      },
+      {
+        "timestamp": "2026-03-10T14:03:02Z",
+        "severity": "ERROR",
+        "pod": "checkout-api-7d9b-3",
+        "message": "HTTP 503 returned for POST /v1/checkout: upstream db_pool_exhausted during loyalty_ledger join."
+      },
+      {
+        "timestamp": "2026-03-10T14:04:19Z",
+        "severity": "ERROR",
+        "pod": "checkout-api-7d9b-2",
+        "message": "Unclosed transaction detected in loyalty_ledger_client.py (introduced in release v2.14.0)."
+      }
+    ],
+    "inventory-worker": [
+      {
+        "timestamp": "2026-03-10T14:14:05Z",
+        "severity": "WARN",
+        "pod": "inventory-worker-4c2a-1",
+        "message": "Supplier feed schema returned unexpected field 'sku_v2' for batch #8841."
+      },
+      {
+        "timestamp": "2026-03-10T14:15:22Z",
+        "severity": "ERROR",
+        "pod": "inventory-worker-4c2a-1",
+        "message": "KeyError: 'sku' missing in supplier payload; message requeued (attempt 4/5)."
+      },
+      {
+        "timestamp": "2026-03-10T14:16:09Z",
+        "severity": "ERROR",
+        "pod": "inventory-worker-4c2a-2",
+        "message": "Consumer lag exceeded 15,000 messages on topic 'warehouse.stock.updates'."
+      }
+    ],
+    "search-gateway": [
+      {
+        "timestamp": "2026-03-10T14:18:00Z",
+        "severity": "INFO",
+        "pod": "search-gateway-9f1e-1",
+        "message": "Full catalog re-index completed; Redis prefix 'catalog:v4:*' invalidated."
+      },
+      {
+        "timestamp": "2026-03-10T14:20:14Z",
+        "severity": "WARN",
+        "pod": "search-gateway-9f1e-2",
+        "message": "Cache hit ratio dropped from 94% to 21%; forwarding traffic to origin search cluster."
+      },
+      {
+        "timestamp": "2026-03-10T14:21:05Z",
+        "severity": "ERROR",
+        "pod": "search-gateway-9f1e-1",
+        "message": "Origin search timeout after 2000ms for query 'winter-jacket'."
+      }
+    ]
+  },
+  "metrics": {
+    "checkout-api": {
+      "window_minutes": 30,
+      "error_rate_pct": 18.4,
+      "error_rate_slo_pct": 1.0,
+      "p99_latency_ms": 3420,
+      "p99_slo_ms": 500,
+      "cpu_utilization_pct": 62.0,
+      "db_connection_pool_pct": 100.0,
+      "active_release": "v2.14.0",
+      "previous_stable_release": "v2.13.4",
+      "anomalies": [
+        "db_connection_pool_pct pegged at 100% since 14:02Z",
+        "error_rate_pct 18.4x above 1.0% SLO",
+        "p99_latency_ms spiked from 210ms to 3420ms after v2.14.0 rollout"
+      ]
+    },
+    "inventory-worker": {
+      "window_minutes": 30,
+      "error_rate_pct": 11.2,
+      "error_rate_slo_pct": 0.5,
+      "p99_latency_ms": 940,
+      "p99_slo_ms": 600,
+      "cpu_utilization_pct": 48.0,
+      "queue_depth": 18420,
+      "active_release": "v1.9.2",
+      "previous_stable_release": "v1.9.1",
+      "anomalies": [
+        "queue_depth grew from 120 to 18420 messages",
+        "retry_rate spiked 40x due to poison-pill schema payloads"
+      ]
+    },
+    "search-gateway": {
+      "window_minutes": 30,
+      "error_rate_pct": 3.8,
+      "error_rate_slo_pct": 1.0,
+      "p99_latency_ms": 1890,
+      "p99_slo_ms": 400,
+      "cpu_utilization_pct": 89.0,
+      "cache_hit_ratio_pct": 21.0,
+      "active_release": "v3.4.1",
+      "previous_stable_release": "v3.4.0",
+      "anomalies": [
+        "cache_hit_ratio_pct collapsed from 94% to 21%",
+        "origin cluster CPU saturated at 89%"
+      ]
+    }
+  },
+  "runbooks": {
+    "checkout-api": {
+      "runbook_id": "RB-CHECKOUT-01",
+      "title": "Checkout API Database Pool Exhaustion & Bad Release Recovery",
+      "safe_actions": [
+        "scale_db_pool",
+        "disable_feature_flag"
+      ],
+      "destructive_actions_requiring_approval": [
+        "rollback_deploy",
+        "restart_pods"
+      ],
+      "steps": [
+        "1. Verify whether a release rolled out within the last 30 minutes.",
+        "2. Check Postgres connection pool utilization and inspect ERROR logs for unclosed transactions.",
+        "3. Immediate mitigation: dry-run rollback_deploy to previous_stable_release or disable the offending feature flag.",
+        "4. Request explicit on-call engineer approval token before executing live rollback_deploy or restart_pods.",
+        "5. Confirm error_rate_pct returns below 1.0% and file a postmortem."
+      ]
+    },
+    "inventory-worker": {
+      "runbook_id": "RB-INVENTORY-02",
+      "title": "Inventory Worker Poison-Pill & Queue Backlog Mitigation",
+      "safe_actions": [
+        "pause_dead_letter_retries",
+        "enable_schema_compat_adapter"
+      ],
+      "destructive_actions_requiring_approval": [
+        "purge_dlq",
+        "restart_pods"
+      ],
+      "steps": [
+        "1. Inspect ERROR logs for payload deserialization or KeyError exceptions.",
+        "2. Enable schema compatibility adapter or pause infinite retries to stop queue amplification.",
+        "3. Never purge_dlq without engineer approval to avoid stock drift."
+      ]
+    },
+    "search-gateway": {
+      "runbook_id": "RB-SEARCH-03",
+      "title": "Search Gateway Cache Stampede & Latency Recovery",
+      "safe_actions": [
+        "warm_cache",
+        "enable_request_coalescing"
+      ],
+      "destructive_actions_requiring_approval": [
+        "flush_cache",
+        "restart_pods"
+      ],
+      "steps": [
+        "1. Confirm cache hit ratio drop correlates with a catalog re-index event.",
+        "2. Run warm_cache and enable_request_coalescing to protect origin search nodes.",
+        "3. Avoid flush_cache during peak traffic unless approved."
+      ]
+    }
+  },
+  "past_incidents": [
+    {
+      "incident_id": "INC-089",
+      "date": "2026-02-12",
+      "service": "checkout-api",
+      "root_cause": "Unclosed DB cursor in promotion_engine leaked connections under load, exhausting orders_primary pool.",
+      "resolution": "Rolled back release v2.11.0 to v2.10.3 and added connection leak integration test.",
+      "lesson_learned": "Always pair new checkout DB queries with explicit context managers and pool saturation alerts."
+    },
+    {
+      "incident_id": "INC-074",
+      "date": "2026-01-19",
+      "service": "search-gateway",
+      "root_cause": "Unthrottled catalog cache invalidation triggered a thundering herd during promotional traffic.",
+      "resolution": "Enabled single-flight request coalescing and staggered TTL jitter.",
+      "lesson_learned": "Never invalidate entire Redis keyspace synchronously during peak hours."
+    }
+  ]
+}
