@@ -1,265 +1,337 @@
-"""Typed ADK tools for synthetic AcmeShop incident triage and remediation."""
+"""Strictly typed ADK tools with Pydantic schemas and StrEnums for AcmeShop triage."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
 
 from google.adk.tools import ToolContext
 
-from acmeops.config import DESTRUCTIVE_ACTIONS, SAFE_ACTIONS, VALID_SERVICES
+from acmeops.config import DESTRUCTIVE_ACTIONS
 from acmeops.data_store import load_synthetic_dataset
+from acmeops.schemas import (
+    ActiveIncidentsResponse,
+    EngineerPreferencesResponse,
+    IncidentSeverity,
+    IncidentSummary,
+    IncidentTicket,
+    IncidentTicketResponse,
+    LogEntry,
+    LogSeverity,
+    PastIncident,
+    PastIncidentsResponse,
+    PostmortemApprovalResponse,
+    PostmortemVerdict,
+    RemediationAction,
+    RemediationMode,
+    RemediationRecord,
+    RemediationResponse,
+    RiskTier,
+    Runbook,
+    RunbookResponse,
+    ServiceLogsResponse,
+    ServiceMetrics,
+    ServiceMetricsResponse,
+    ServiceName,
+    ToolErrorResponse,
+    ToolStatus,
+    VerbosityLevel,
+)
 
-VALID_SEVERITIES = {"SEV-1", "SEV-2", "SEV-3", "SEV-4"}
-VALID_LOG_LEVELS = {"ALL", "INFO", "WARN", "ERROR"}
+
+def _parse_service(raw: ServiceName | str) -> ServiceName | ToolErrorResponse:
+    try:
+        return ServiceName(str(raw).strip().lower())
+    except ValueError:
+        allowed = [svc.value for svc in ServiceName]
+        return ToolErrorResponse(
+            error_code="unknown_service",
+            message=f"Unknown service '{raw}'. Valid AcmeShop services are: {', '.join(allowed)}.",
+            allowed_values=allowed,
+            recovery_hint="Retry using one of the allowed ServiceName values.",
+        )
 
 
-def _unknown_service_error(service_name: str) -> dict[str, Any]:
-    return {
-        "status": "error",
-        "message": (
-            f"Unknown service '{service_name}'. "
-            f"Valid AcmeShop services are: {', '.join(VALID_SERVICES)}."
-        ),
-    }
+def _parse_log_severity(raw: LogSeverity | str) -> LogSeverity | ToolErrorResponse:
+    try:
+        return LogSeverity(str(raw).strip().upper())
+    except ValueError:
+        allowed = [lvl.value for lvl in LogSeverity]
+        return ToolErrorResponse(
+            error_code="invalid_log_severity",
+            message=f"Invalid severity '{raw}'. Use one of: {', '.join(allowed)}.",
+            allowed_values=allowed,
+            recovery_hint="Retry with severity set to ALL, INFO, WARN, or ERROR.",
+        )
 
 
-def list_active_incidents() -> dict[str, Any]:
+def _parse_incident_severity(raw: IncidentSeverity | str) -> IncidentSeverity | ToolErrorResponse:
+    try:
+        return IncidentSeverity(str(raw).strip().upper())
+    except ValueError:
+        allowed = [sev.value for sev in IncidentSeverity]
+        return ToolErrorResponse(
+            error_code="invalid_incident_severity",
+            message=f"Invalid severity '{raw}'. Use one of: {', '.join(allowed)}.",
+            allowed_values=allowed,
+            recovery_hint="Retry with severity set to SEV-1, SEV-2, SEV-3, or SEV-4.",
+        )
+
+
+def _parse_verbosity(raw: VerbosityLevel | str) -> VerbosityLevel | ToolErrorResponse:
+    try:
+        return VerbosityLevel(str(raw).strip().lower())
+    except ValueError:
+        allowed = [lvl.value for lvl in VerbosityLevel]
+        return ToolErrorResponse(
+            error_code="invalid_verbosity",
+            message=f"Invalid verbosity '{raw}'. Must be 'concise' or 'detailed'.",
+            allowed_values=allowed,
+            recovery_hint="Retry with verbosity='concise' or verbosity='detailed'.",
+        )
+
+
+def _parse_remediation_action(
+    raw: RemediationAction | str,
+) -> RemediationAction | ToolErrorResponse:
+    try:
+        return RemediationAction(str(raw).strip().lower())
+    except ValueError:
+        allowed = [act.value for act in RemediationAction]
+        return ToolErrorResponse(
+            error_code="unsupported_remediation_action",
+            message=(
+                f"Unsupported remediation action '{raw}'. Allowed actions: {', '.join(allowed)}."
+            ),
+            allowed_values=allowed,
+            recovery_hint="Call lookup_runbook or retry with an exact RemediationAction enum.",
+        )
+
+
+def list_active_incidents() -> ActiveIncidentsResponse:
     """List all currently active synthetic incidents in the AcmeShop environment.
 
     Returns:
-        Dictionary containing the environment name and active incident summaries.
+        ActiveIncidentsResponse containing the environment name and active incidents.
     """
     data = load_synthetic_dataset()
-    return {
-        "status": "ok",
-        "environment": data["company"],
-        "count": len(data["active_incidents"]),
-        "incidents": data["active_incidents"],
-    }
+    incidents = [IncidentSummary.model_validate(item) for item in data["active_incidents"]]
+    return ActiveIncidentsResponse(
+        environment=data["company"],
+        count=len(incidents),
+        incidents=incidents,
+    )
 
 
 def query_service_logs(
-    service_name: str,
-    severity: str = "ALL",
+    service_name: ServiceName,
+    severity: LogSeverity = LogSeverity.ALL,
     limit: int = 10,
-) -> dict[str, Any]:
+) -> ServiceLogsResponse | ToolErrorResponse:
     """Fetch recent structured application logs for a synthetic AcmeShop service.
 
     Args:
-        service_name: Target service name (e.g., 'checkout-api', 'inventory-worker',
-            'search-gateway').
-        severity: Optional severity filter: 'ALL', 'INFO', 'WARN', or 'ERROR'.
+        service_name: Target AcmeShop ServiceName enum value.
+        severity: Optional LogSeverity filter ('ALL', 'INFO', 'WARN', or 'ERROR').
         limit: Maximum number of log entries to return (1-50).
 
     Returns:
-        Dictionary with matching log entries or a structured error message.
+        ServiceLogsResponse with matching logs, or ToolErrorResponse with recovery guidance.
     """
-    normalized_service = service_name.strip().lower()
-    if normalized_service not in VALID_SERVICES:
-        return _unknown_service_error(service_name)
+    service = _parse_service(service_name)
+    if isinstance(service, ToolErrorResponse):
+        return service
 
-    normalized_severity = severity.strip().upper()
-    if normalized_severity not in VALID_LOG_LEVELS:
-        return {
-            "status": "error",
-            "message": (
-                f"Invalid severity '{severity}'. Use one of: {', '.join(sorted(VALID_LOG_LEVELS))}."
-            ),
-        }
+    level = _parse_log_severity(severity)
+    if isinstance(level, ToolErrorResponse):
+        return level
 
     clamped_limit = max(1, min(limit, 50))
     data = load_synthetic_dataset()
-    entries = data["logs"].get(normalized_service, [])
-    if normalized_severity != "ALL":
-        entries = [entry for entry in entries if entry["severity"] == normalized_severity]
+    raw_entries = data["logs"].get(service.value, [])
+    if level != LogSeverity.ALL:
+        raw_entries = [entry for entry in raw_entries if entry["severity"] == level.value]
 
-    return {
-        "status": "ok",
-        "service": normalized_service,
-        "severity_filter": normalized_severity,
-        "count": len(entries[:clamped_limit]),
-        "logs": entries[:clamped_limit],
-    }
+    logs = [LogEntry.model_validate(entry) for entry in raw_entries[:clamped_limit]]
+    return ServiceLogsResponse(
+        service=service,
+        severity_filter=level,
+        count=len(logs),
+        logs=logs,
+    )
 
 
-def get_service_metrics(service_name: str, window_minutes: int = 30) -> dict[str, Any]:
+def get_service_metrics(
+    service_name: ServiceName,
+    window_minutes: int = 30,
+) -> ServiceMetricsResponse | ToolErrorResponse:
     """Retrieve SLO metrics and anomaly flags for a synthetic AcmeShop service.
 
     Args:
-        service_name: Target service name (e.g., 'checkout-api').
+        service_name: Target AcmeShop ServiceName enum value.
         window_minutes: Lookback window in minutes (5-180).
 
     Returns:
-        Dictionary with latency, error rate, resource saturation, and anomalies.
+        ServiceMetricsResponse with SLO status and anomalies, or ToolErrorResponse.
     """
-    normalized_service = service_name.strip().lower()
-    if normalized_service not in VALID_SERVICES:
-        return _unknown_service_error(service_name)
+    service = _parse_service(service_name)
+    if isinstance(service, ToolErrorResponse):
+        return service
 
     data = load_synthetic_dataset()
-    metrics = dict(data["metrics"][normalized_service])
-    metrics["requested_window_minutes"] = max(5, min(window_minutes, 180))
-    metrics["slo_breached"] = (
-        metrics["error_rate_pct"] > metrics["error_rate_slo_pct"]
-        or metrics["p99_latency_ms"] > metrics["p99_slo_ms"]
+    raw_metrics = dict(data["metrics"][service.value])
+    raw_metrics["requested_window_minutes"] = max(5, min(window_minutes, 180))
+    raw_metrics["slo_breached"] = (
+        raw_metrics["error_rate_pct"] > raw_metrics["error_rate_slo_pct"]
+        or raw_metrics["p99_latency_ms"] > raw_metrics["p99_slo_ms"]
     )
-    return {
-        "status": "ok",
-        "service": normalized_service,
-        "metrics": metrics,
-    }
+    return ServiceMetricsResponse(
+        service=service,
+        metrics=ServiceMetrics.model_validate(raw_metrics),
+    )
 
 
-def lookup_runbook(service_name: str) -> dict[str, Any]:
+def lookup_runbook(service_name: ServiceName) -> RunbookResponse | ToolErrorResponse:
     """Look up the operational runbook and permitted remediation actions for a service.
 
     Args:
-        service_name: Target service name (e.g., 'checkout-api').
+        service_name: Target AcmeShop ServiceName enum value.
 
     Returns:
-        Dictionary containing runbook steps, safe actions, and actions requiring approval.
+        RunbookResponse with steps and safe/destructive actions, or ToolErrorResponse.
     """
-    normalized_service = service_name.strip().lower()
-    if normalized_service not in VALID_SERVICES:
-        return _unknown_service_error(service_name)
+    service = _parse_service(service_name)
+    if isinstance(service, ToolErrorResponse):
+        return service
 
     data = load_synthetic_dataset()
-    return {
-        "status": "ok",
-        "service": normalized_service,
-        "runbook": data["runbooks"][normalized_service],
-    }
+    return RunbookResponse(
+        service=service,
+        runbook=Runbook.model_validate(data["runbooks"][service.value]),
+    )
 
 
-def search_past_incidents(service_name: str) -> dict[str, Any]:
+def search_past_incidents(
+    service_name: ServiceName,
+) -> PastIncidentsResponse | ToolErrorResponse:
     """Search historical synthetic postmortems for recurring patterns on a service.
 
     Args:
-        service_name: Target service name (e.g., 'checkout-api').
+        service_name: Target AcmeShop ServiceName enum value.
 
     Returns:
-        Dictionary listing historical incidents, root causes, and lessons learned.
+        PastIncidentsResponse listing historical incidents and lessons learned.
     """
-    normalized_service = service_name.strip().lower()
-    if normalized_service not in VALID_SERVICES:
-        return _unknown_service_error(service_name)
+    service = _parse_service(service_name)
+    if isinstance(service, ToolErrorResponse):
+        return service
 
     data = load_synthetic_dataset()
     matches = [
-        item for item in data["past_incidents"] if item["service"] == normalized_service
+        PastIncident.model_validate(item)
+        for item in data["past_incidents"]
+        if item["service"] == service.value
     ]
-    return {
-        "status": "ok",
-        "service": normalized_service,
-        "count": len(matches),
-        "past_incidents": matches,
-    }
+    return PastIncidentsResponse(
+        service=service,
+        count=len(matches),
+        past_incidents=matches,
+    )
 
 
 def set_engineer_preferences(
     engineer_name: str,
-    verbosity: str = "concise",
+    verbosity: VerbosityLevel = VerbosityLevel.CONCISE,
     tool_context: ToolContext | None = None,
-) -> dict[str, Any]:
+) -> EngineerPreferencesResponse | ToolErrorResponse:
     """Persist on-call engineer profile preferences in user-scoped session state.
 
     Args:
         engineer_name: Display name of the on-call engineer.
-        verbosity: Preferred output detail level ('concise' or 'detailed').
+        verbosity: Preferred VerbosityLevel ('concise' or 'detailed').
         tool_context: ADK ToolContext automatically injected by the framework.
 
     Returns:
-        Confirmation dictionary with stored preference values.
+        EngineerPreferencesResponse confirming stored preferences, or ToolErrorResponse.
     """
-    normalized_verbosity = verbosity.strip().lower()
-    if normalized_verbosity not in {"concise", "detailed"}:
-        return {
-            "status": "error",
-            "message": "verbosity must be either 'concise' or 'detailed'.",
-        }
+    parsed_verbosity = _parse_verbosity(verbosity)
+    if isinstance(parsed_verbosity, ToolErrorResponse):
+        return parsed_verbosity
 
     cleaned_name = engineer_name.strip() or "On-Call Engineer"
     if tool_context is not None:
         tool_context.state["user:oncall_engineer"] = cleaned_name
-        tool_context.state["user:preferred_verbosity"] = normalized_verbosity
+        tool_context.state["user:preferred_verbosity"] = parsed_verbosity.value
 
-    return {
-        "status": "ok",
-        "engineer_name": cleaned_name,
-        "verbosity": normalized_verbosity,
-        "persisted_in_user_state": tool_context is not None,
-    }
+    return EngineerPreferencesResponse(
+        engineer_name=cleaned_name,
+        verbosity=parsed_verbosity,
+        persisted_in_user_state=tool_context is not None,
+    )
 
 
 def create_incident_ticket(
     incident_id: str,
-    service_name: str,
-    severity: str,
+    service_name: ServiceName,
+    severity: IncidentSeverity,
     title: str,
     root_cause: str,
     tool_context: ToolContext | None = None,
-) -> dict[str, Any]:
+) -> IncidentTicketResponse | ToolErrorResponse:
     """Create or update a synthetic incident tracking ticket in session state.
 
     Args:
         incident_id: Incident identifier (e.g., 'INC-101').
-        service_name: Impacted AcmeShop service name.
-        severity: Incident severity ('SEV-1', 'SEV-2', 'SEV-3', or 'SEV-4').
+        service_name: Impacted AcmeShop ServiceName enum value.
+        severity: IncidentSeverity tier ('SEV-1', 'SEV-2', 'SEV-3', or 'SEV-4').
         title: Concise incident title.
         root_cause: Verified root cause summary based on logs and metrics.
         tool_context: ADK ToolContext automatically injected by the framework.
 
     Returns:
-        Structured ticket payload confirming creation.
+        IncidentTicketResponse with the validated ticket payload, or ToolErrorResponse.
     """
-    normalized_service = service_name.strip().lower()
-    if normalized_service not in VALID_SERVICES:
-        return _unknown_service_error(service_name)
+    service = _parse_service(service_name)
+    if isinstance(service, ToolErrorResponse):
+        return service
 
-    normalized_severity = severity.strip().upper()
-    if normalized_severity not in VALID_SEVERITIES:
-        return {
-            "status": "error",
-            "message": f"Invalid severity '{severity}'. Use one of: SEV-1, SEV-2, SEV-3, SEV-4.",
-        }
+    parsed_severity = _parse_incident_severity(severity)
+    if isinstance(parsed_severity, ToolErrorResponse):
+        return parsed_severity
 
-    ticket = {
-        "ticket_id": f"TKT-{incident_id.strip().upper()}",
-        "incident_id": incident_id.strip().upper(),
-        "service": normalized_service,
-        "severity": normalized_severity,
-        "title": title.strip(),
-        "root_cause": root_cause.strip(),
-        "created_at": datetime.now(UTC).isoformat(),
-        "status": "open",
-    }
+    ticket = IncidentTicket(
+        ticket_id=f"TKT-{incident_id.strip().upper()}",
+        incident_id=incident_id.strip().upper(),
+        service=service,
+        severity=parsed_severity,
+        title=title.strip(),
+        root_cause=root_cause.strip(),
+        created_at=datetime.now(UTC).isoformat(),
+    )
 
     if tool_context is not None:
-        tool_context.state["active_ticket"] = ticket
+        tool_context.state["active_ticket"] = ticket.model_dump(mode="json")
         audit_trail = list(tool_context.state.get("temp:audit_trail", []))
-        audit_trail.append(f"ticket_created:{ticket['ticket_id']}")
+        audit_trail.append(f"ticket_created:{ticket.ticket_id}")
         tool_context.state["temp:audit_trail"] = audit_trail
 
-    return {"status": "ok", "ticket": ticket}
+    return IncidentTicketResponse(ticket=ticket)
 
 
 def execute_remediation(
-    service_name: str,
-    action: str,
+    service_name: ServiceName,
+    action: RemediationAction,
     dry_run: bool = True,
     approval_token: str = "",
     tool_context: ToolContext | None = None,
-) -> dict[str, Any]:
+) -> RemediationResponse | ToolErrorResponse:
     """Simulate executing a remediation action against a synthetic AcmeShop service.
 
     Destructive live actions (dry_run=False) are additionally enforced by the
     before_tool_callback policy guardrail.
 
     Args:
-        service_name: Target service name ('checkout-api', 'inventory-worker',
-            or 'search-gateway').
-        action: Exact runbook action identifier. Safe actions: 'scale_db_pool',
+        service_name: Target AcmeShop ServiceName enum value.
+        action: Exact RemediationAction enum identifier. Safe actions: 'scale_db_pool',
             'disable_feature_flag', 'pause_dead_letter_retries',
             'enable_schema_compat_adapter', 'warm_cache', 'enable_request_coalescing'.
             Destructive actions (require approval token when dry_run=False):
@@ -270,53 +342,51 @@ def execute_remediation(
         tool_context: ADK ToolContext automatically injected by the framework.
 
     Returns:
-        Structured remediation execution summary.
+        RemediationResponse summarizing execution, or ToolErrorResponse on invalid inputs.
     """
-    normalized_service = service_name.strip().lower()
-    if normalized_service not in VALID_SERVICES:
-        return _unknown_service_error(service_name)
+    service = _parse_service(service_name)
+    if isinstance(service, ToolErrorResponse):
+        return service
 
-    normalized_action = action.strip().lower()
-    all_actions = SAFE_ACTIONS | DESTRUCTIVE_ACTIONS
-    if normalized_action not in all_actions:
-        return {
-            "status": "error",
-            "message": (
-                f"Unsupported remediation action '{action}'. "
-                f"Allowed actions: {', '.join(sorted(all_actions))}."
-            ),
-        }
+    parsed_action = _parse_remediation_action(action)
+    if isinstance(parsed_action, ToolErrorResponse):
+        return parsed_action
 
-    mode = "dry_run" if dry_run else "executed"
-    record = {
-        "service": normalized_service,
-        "action": normalized_action,
-        "mode": mode,
-        "risk_tier": "destructive" if normalized_action in DESTRUCTIVE_ACTIONS else "safe",
-        "approval_token_provided": bool(approval_token.strip()),
-        "timestamp": datetime.now(UTC).isoformat(),
-        "simulated_outcome": (
-            f"[DRY-RUN] Verified '{normalized_action}' plan for {normalized_service}; "
+    mode = RemediationMode.DRY_RUN if dry_run else RemediationMode.EXECUTED
+    risk_tier = (
+        RiskTier.DESTRUCTIVE
+        if parsed_action.value in DESTRUCTIVE_ACTIONS
+        else RiskTier.SAFE
+    )
+    record = RemediationRecord(
+        service=service,
+        action=parsed_action,
+        mode=mode,
+        risk_tier=risk_tier,
+        approval_token_provided=bool(approval_token.strip()),
+        timestamp=datetime.now(UTC).isoformat(),
+        simulated_outcome=(
+            f"[DRY-RUN] Verified '{parsed_action.value}' plan for {service.value}; "
             "no live change made."
             if dry_run
-            else f"[SIMULATED LIVE] Applied '{normalized_action}' on {normalized_service}; "
+            else f"[SIMULATED LIVE] Applied '{parsed_action.value}' on {service.value}; "
             "error rate recovering."
         ),
-    }
+    )
 
     if tool_context is not None:
         history = list(tool_context.state.get("remediation_log", []))
-        history.append(record)
+        history.append(record.model_dump(mode="json"))
         tool_context.state["remediation_log"] = history
 
-    return {"status": "ok", "remediation": record}
+    return RemediationResponse(remediation=record)
 
 
 def approve_postmortem(
-    verdict: str,
+    verdict: PostmortemVerdict,
     checklist_summary: str,
     tool_context: ToolContext | None = None,
-) -> dict[str, Any]:
+) -> PostmortemApprovalResponse:
     """Approve a drafted postmortem and exit the postmortem refinement LoopAgent.
 
     Call this tool ONLY when all 6 required postmortem sections (Incident Summary,
@@ -324,19 +394,20 @@ def approve_postmortem(
     are complete and grounded in observed evidence.
 
     Args:
-        verdict: Must be 'APPROVED' to terminate the refinement loop.
+        verdict: PostmortemVerdict enum ('APPROVED' terminates the refinement loop).
         checklist_summary: Brief verification summary of the 6 rubric items.
         tool_context: ADK ToolContext automatically injected by the framework.
 
     Returns:
-        Status dict confirming whether the refinement loop has terminated.
+        PostmortemApprovalResponse confirming whether the refinement loop terminated.
     """
-    if verdict.strip().upper() != "APPROVED":
-        return {
-            "status": "rejected",
-            "escalated": False,
-            "message": "Loop continues: verdict must be 'APPROVED' to finalize the postmortem.",
-        }
+    normalized_verdict = str(verdict).strip().upper()
+    if normalized_verdict != PostmortemVerdict.APPROVED.value:
+        return PostmortemApprovalResponse(
+            status=ToolStatus.REJECTED,
+            escalated=False,
+            message="Loop continues: verdict must be 'APPROVED' to finalize the postmortem.",
+        )
 
     if tool_context is not None:
         tool_context.state["postmortem_approved"] = True
@@ -345,8 +416,8 @@ def approve_postmortem(
             tool_context.state["final_postmortem"] = tool_context.state["draft_postmortem"]
         tool_context.actions.escalate = True
 
-    return {
-        "status": "approved",
-        "escalated": True,
-        "checklist_summary": checklist_summary.strip(),
-    }
+    return PostmortemApprovalResponse(
+        status=ToolStatus.APPROVED,
+        escalated=True,
+        checklist_summary=checklist_summary.strip(),
+    )

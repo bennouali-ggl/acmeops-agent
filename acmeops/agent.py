@@ -1,4 +1,4 @@
-"""Multi-agent orchestration graph and ADK App definition for AcmeOps."""
+"""Multi-agent orchestration graph with complexity-based model routing and ADK App."""
 
 from __future__ import annotations
 
@@ -11,9 +11,14 @@ from google.adk.plugins.logging_plugin import LoggingPlugin
 from google.adk.tools import load_memory, preload_memory
 
 from acmeops.config import Settings, get_settings
-from acmeops.guardrails import remediation_policy_guardrail, secret_leak_guardrail
+from acmeops.guardrails import (
+    make_pii_and_secret_guardrail,
+    make_tool_output_scrubber,
+    remediation_policy_guardrail,
+)
 from acmeops.memory import MemoryPersistencePlugin, auto_save_session_to_memory
 from acmeops.observability import ObservabilityPlugin
+from acmeops.pii_scrubber import build_pii_scrubber
 from acmeops.tools import (
     approve_postmortem,
     create_incident_ticket,
@@ -30,14 +35,22 @@ from acmeops.tools import (
 def build_agent_system(
     settings: Settings | None = None,
 ) -> tuple[LlmAgent, App, ObservabilityPlugin]:
-    """Construct the AcmeOps multi-agent graph, ADK App, and observability plugin."""
-    cfg = settings or get_settings()
-    model = cfg.model_name
+    """Construct the AcmeOps multi-agent graph, ADK App, and observability plugin.
 
-    # --- Phase 1: Parallel Investigation Scouts ---
+    Uses strategic complexity-based model routing:
+    - Fast tier (Settings.fast_model): coordinator routing and parallel retrieval scouts.
+    - Reasoning tier (Settings.reasoning_model): root-cause synthesis, postmortem
+      authoring, and rubric-based quality critique.
+    """
+    cfg = settings or get_settings()
+    pii_scrubber = build_pii_scrubber(cfg)
+    pii_model_guardrail = make_pii_and_secret_guardrail(pii_scrubber)
+    tool_output_scrubber = make_tool_output_scrubber(pii_scrubber)
+
+    # --- Phase 1: Parallel Investigation Scouts (FAST tier) ---
     log_analyst = LlmAgent(
         name="log_analyst",
-        model=model,
+        model=cfg.model_for_agent("log_analyst"),
         description="Queries structured service logs to isolate error messages and timelines.",
         instruction=(
             "You are the AcmeShop Log Analyst. Identify the impacted service from the user's "
@@ -48,12 +61,13 @@ def build_agent_system(
         ),
         tools=[query_service_logs],
         before_tool_callback=remediation_policy_guardrail,
+        after_tool_callback=tool_output_scrubber,
         output_key="log_findings",
     )
 
     metrics_analyst = LlmAgent(
         name="metrics_analyst",
-        model=model,
+        model=cfg.model_for_agent("metrics_analyst"),
         description="Inspects service SLO metrics, error rates, latency, and saturation.",
         instruction=(
             "You are the AcmeShop Metrics Analyst. Identify the impacted service from the user's "
@@ -62,12 +76,13 @@ def build_agent_system(
         ),
         tools=[get_service_metrics],
         before_tool_callback=remediation_policy_guardrail,
+        after_tool_callback=tool_output_scrubber,
         output_key="metric_anomalies",
     )
 
     runbook_researcher = LlmAgent(
         name="runbook_researcher",
-        model=model,
+        model=cfg.model_for_agent("runbook_researcher"),
         description="Fetches service runbooks and historical incidents to guide safe mitigation.",
         instruction=(
             "You are the AcmeShop Runbook & History Researcher. Identify the impacted service "
@@ -77,6 +92,7 @@ def build_agent_system(
         ),
         tools=[lookup_runbook, search_past_incidents],
         before_tool_callback=remediation_policy_guardrail,
+        after_tool_callback=tool_output_scrubber,
         output_key="runbook_guidance",
     )
 
@@ -86,10 +102,10 @@ def build_agent_system(
         sub_agents=[log_analyst, metrics_analyst, runbook_researcher],
     )
 
-    # --- Phase 2: Root Cause Synthesis & Guarded Remediation ---
+    # --- Phase 2: Root Cause Synthesis & Guarded Remediation (REASONING tier) ---
     root_cause_synthesizer = LlmAgent(
         name="root_cause_synthesizer",
-        model=model,
+        model=cfg.model_for_agent("root_cause_synthesizer"),
         description=(
             "Correlates parallel investigation outputs, opens a ticket, and dry-runs mitigation."
         ),
@@ -111,13 +127,14 @@ def build_agent_system(
         ),
         tools=[create_incident_ticket, execute_remediation],
         before_tool_callback=remediation_policy_guardrail,
+        after_tool_callback=tool_output_scrubber,
         output_key="rca_summary",
     )
 
-    # --- Phase 3: Postmortem Generator / Critic Loop ---
+    # --- Phase 3: Postmortem Generator / Critic Loop (REASONING tier) ---
     postmortem_writer = LlmAgent(
         name="postmortem_writer",
-        model=model,
+        model=cfg.model_for_agent("postmortem_writer"),
         description="Drafts and refines a blameless Markdown postmortem grounded in evidence.",
         instruction=(
             "You are the AcmeShop Postmortem Writer. Draft or revise a blameless Markdown "
@@ -139,7 +156,7 @@ def build_agent_system(
 
     postmortem_critic = LlmAgent(
         name="postmortem_critic",
-        model=model,
+        model=cfg.model_for_agent("postmortem_critic"),
         description=(
             "Validates postmortem quality against a 6-point rubric and terminates the loop."
         ),
@@ -190,10 +207,10 @@ def build_agent_system(
         after_agent_callback=auto_save_session_to_memory,
     )
 
-    # --- Root Coordinator Agent ---
+    # --- Root Coordinator Agent (FAST tier) ---
     coordinator = LlmAgent(
         name="acmeops_coordinator",
-        model=model,
+        model=cfg.model_for_agent("acmeops_coordinator"),
         description=(
             "Front-door coordinator for AcmeShop synthetic incident triage and ops queries."
         ),
@@ -225,8 +242,9 @@ def build_agent_system(
             load_memory,
         ],
         sub_agents=[incident_triage_pipeline],
-        before_model_callback=secret_leak_guardrail,
+        before_model_callback=pii_model_guardrail,
         before_tool_callback=remediation_policy_guardrail,
+        after_tool_callback=tool_output_scrubber,
         after_agent_callback=auto_save_session_to_memory,
     )
 
@@ -234,6 +252,7 @@ def build_agent_system(
     observability_plugin = ObservabilityPlugin(
         log_level=cfg.log_level,
         enable_otel_console=cfg.enable_otel_console,
+        pii_scrubber=pii_scrubber,
     )
     plugins: list[BasePlugin] = [
         observability_plugin,

@@ -18,11 +18,16 @@ from acmeops.memory import (
 )
 
 
-def test_multi_agent_topology_and_app_configuration() -> None:
-    cfg = Settings(model_name="gemini-3.5-flash-lite", enable_adk_logging_plugin=True)
+def test_multi_agent_topology_and_tiered_model_routing() -> None:
+    cfg = Settings(
+        fast_model="gemini-3.5-flash-lite",
+        reasoning_model="gemini-3.5-flash",
+        enable_adk_logging_plugin=True,
+    )
     coordinator, adk_app, obs_plugin = build_agent_system(cfg)
 
     assert isinstance(coordinator, LlmAgent)
+    assert coordinator.model == "gemini-3.5-flash-lite"
     assert isinstance(adk_app, App)
     assert adk_app.name == "acmeops"
     assert adk_app.root_agent is coordinator
@@ -32,6 +37,7 @@ def test_multi_agent_topology_and_app_configuration() -> None:
 
     assert coordinator.before_model_callback is not None
     assert coordinator.before_tool_callback is not None
+    assert coordinator.after_tool_callback is not None
     assert coordinator.after_agent_callback is not None
 
     assert len(coordinator.sub_agents) == 1
@@ -47,9 +53,11 @@ def test_multi_agent_topology_and_app_configuration() -> None:
         "metrics_analyst",
         "runbook_researcher",
     }
+    assert all(a.model == "gemini-3.5-flash-lite" for a in parallel_stage.sub_agents)
 
     assert isinstance(synthesis_stage, LlmAgent)
     assert synthesis_stage.name == "root_cause_synthesizer"
+    assert synthesis_stage.model == "gemini-3.5-flash"
     assert synthesis_stage.before_tool_callback is not None
 
     assert isinstance(loop_stage, LoopAgent)
@@ -58,6 +66,8 @@ def test_multi_agent_topology_and_app_configuration() -> None:
         "postmortem_writer",
         "postmortem_critic",
     ]
+    assert all(a.model == "gemini-3.5-flash" for a in loop_stage.sub_agents)
+    assert coordinator.model != synthesis_stage.model
 
 
 @pytest.mark.asyncio

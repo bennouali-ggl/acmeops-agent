@@ -28,6 +28,9 @@ dev = [
 eval = [
     "google-adk[eval]>=1.0.0",
 ]
+dlp = [
+    "google-cloud-dlp>=3.20.0",
+]
 
 [tool.setuptools.packages.find]
 include = ["acmeops*"]
